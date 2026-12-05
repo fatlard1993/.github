@@ -17,11 +17,11 @@ set -euo pipefail
 
 OWNER=fatlard1993
 
-# What a release carries: everything but the repository's own workflows, licence and prose, plus the
-# prose it packs into the jar from src/*/resources. A git pathspec cannot exclude every .md and keep
-# some, so the two are asked apart.
-SHIPPED=(. ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE')
-SHIPPED_PROSE=(':(glob)src/*/resources/**/*.md')
+# What a release carries: everything but the repository's own workflows, licence, prose and gametests,
+# plus the prose it packs into the jar from src/*/resources. A git pathspec cannot exclude every .md
+# and keep some, so the two are asked apart.
+SHIPPED=(. ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE' ':(exclude)src/gametest')
+SHIPPED_PROSE=(':(glob)src/*/resources/**/*.md' ':(exclude)src/gametest')
 dry=0
 [[ "${1:-}" == "--dry-run" ]] && { dry=1; shift; }
 mod="${1:?which mod}"
@@ -30,6 +30,28 @@ prop() { sed -nE "s/^$2 *= *//p" "$1/gradle.properties" | tr -d '[:space:]'; }
 
 version=$(prop "$mod" mod_version)
 tag="v$version"
+
+for resources in "$mod"/src/main/resources "$mod"/src/client/resources; do
+	[[ -f "$resources/fabric.mod.json" ]] && break
+done
+id=$(jq -r '.id // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
+name=$(jq -r '.name // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
+
+# A subject may start by naming the mod it is in ("copper-golem-workers: ..."), which says nothing in
+# the mod's own changelog: that prefix goes, by the repository's name, the mod's id with or without
+# its -justfatlard, or its name, and any other "word: " stays.
+unprefixed() {
+	local subject prefix
+	while IFS= read -r subject; do
+		for prefix in "$mod" "$id" "${id%-justfatlard}" "$name"; do
+			[[ -n "$prefix" && "${subject,,}" == "${prefix,,}:"[[:space:]]* ]] || continue
+			subject="${subject:${#prefix}+1}"
+			subject="${subject#"${subject%%[![:space:]]*}"}"
+			break
+		done
+		echo "$subject"
+	done
+}
 
 changelog_of() {
 	local resources
@@ -53,7 +75,7 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 		bumped="${version%.*}.$((${version##*.} + 1))"
 		mapfile -t shipping < <({ git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED[@]}"; git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED_PROSE[@]}"; } | sort -u)
 		mapfile -t subjects < <(git -C "$mod" log --reverse --format='%H %s' "$tag"..HEAD |
-			awk 'NR == FNR { keep[$1]; next } $1 in keep { sub(/^[^ ]+ /, ""); print }' <(printf '%s\n' "${shipping[@]}") -)
+			awk 'NR == FNR { keep[$1]; next } $1 in keep { sub(/^[^ ]+ /, ""); print }' <(printf '%s\n' "${shipping[@]}") - | unprefixed)
 		mapfile -t lines < <(printf '%s\n' "${subjects[@]}" | sed -E 's/^(.)/\U\1/; s/([^.!?])$/\1./')
 
 		echo "$mod: $tag is released, and ${#subjects[@]} change(s) since, so it becomes v$bumped"
@@ -116,10 +138,6 @@ build "$mod"
 jar=$(find "$mod/build/libs" -maxdepth 1 -name "*-$version.jar" ! -name '*-sources.jar' ! -name '*-testsupport.jar' | head -1)
 [[ -n "$jar" ]] || { echo "$mod: the build made no jar for $version" >&2; exit 1; }
 
-for resources in "$mod"/src/main/resources "$mod"/src/client/resources; do
-	[[ -f "$resources/fabric.mod.json" ]] && break
-done
-name=$(jq -r '.name // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
 head=$(git -C "$mod" rev-parse HEAD)
 notes=$(jq -r --arg v "$version" '.versions[$v] // [] | map("- " + .) | join("\n")' "$resources/pandorical.changelog.json" 2>/dev/null || true)
 [[ -n "$notes" ]] || notes="Built from ${head:0:12}."
