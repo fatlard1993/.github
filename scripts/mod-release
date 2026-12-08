@@ -138,6 +138,18 @@ build "$mod"
 jar=$(find "$mod/build/libs" -maxdepth 1 -name "*-$version.jar" ! -name '*-sources.jar' ! -name '*-testsupport.jar' | head -1)
 [[ -n "$jar" ]] || { echo "$mod: the build made no jar for $version" >&2; exit 1; }
 
+# Every machine in the house, the server among them, runs the Fabric Loader the dotfiles pin, and a
+# mod asking for a newer one stops the game before anything loads. Not knowing the pin stops this too.
+house_loader=$(curl -fsSL "https://raw.githubusercontent.com/$OWNER/dotfiles/main/bin/lib/minecraft" | sed -nE 's/^mcSuiteLoaderVersion=//p')
+[[ -n "$house_loader" ]] || { echo "$mod: the house's Fabric Loader pin could not be read, so nothing is released" >&2; exit 1; }
+needs_loader=$(unzip -p "$jar" fabric.mod.json | jq -r '.depends.fabricloader // empty | if type == "array" then .[] else . end' |
+	grep -oE '>=[[:space:]]*[0-9][0-9.]*' | tr -d '>=[:space:]' | sort -V | tail -1 || true)
+if [[ -n "$needs_loader" && "$(printf '%s\n' "$needs_loader" "$house_loader" | sort -V | tail -1)" != "$house_loader" ]]; then
+	echo "$mod: $version needs Fabric Loader $needs_loader, but the house runs $house_loader, and nothing in it could load this." >&2
+	echo "  Bump mcSuiteLoaderVersion in $OWNER/dotfiles bin/lib/minecraft first, then release again." >&2
+	exit 1
+fi
+
 head=$(git -C "$mod" rev-parse HEAD)
 notes=$(jq -r --arg v "$version" '.versions[$v] // [] | map("- " + .) | join("\n")' "$resources/pandorical.changelog.json" 2>/dev/null || true)
 [[ -n "$notes" ]] || notes="Built from ${head:0:12}."
