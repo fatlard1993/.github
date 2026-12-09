@@ -138,15 +138,26 @@ build "$mod"
 jar=$(find "$mod/build/libs" -maxdepth 1 -name "*-$version.jar" ! -name '*-sources.jar' ! -name '*-testsupport.jar' | head -1)
 [[ -n "$jar" ]] || { echo "$mod: the build made no jar for $version" >&2; exit 1; }
 
-# Every machine in the house, the server among them, runs the Fabric Loader the dotfiles pin, and a
-# mod asking for a newer one stops the game before anything loads. Not knowing the pin stops this too.
-house_loader=$(curl -fsSL "https://raw.githubusercontent.com/$OWNER/dotfiles/main/bin/lib/minecraft" | sed -nE 's/^mcSuiteLoaderVersion=//p')
-[[ -n "$house_loader" ]] || { echo "$mod: the house's Fabric Loader pin could not be read, so nothing is released" >&2; exit 1; }
+# Every machine in the house runs the Fabric Loader its pack pins: the players the client pack's, the server
+# the server pack's, both named in the dotfiles. A mod asking for a newer one than either stops that game
+# before anything loads, so the lower of the two is the house's. Not knowing it stops this too.
+pack_loader() {
+	gh api "gists/${1#gist:}" --jq '[.files[] | select(.filename | endswith(".json"))][0].content' 2>/dev/null |
+		jq -r '.loaderVersion // empty' 2>/dev/null
+}
+house_packs=$(curl -fsSL "https://raw.githubusercontent.com/$OWNER/dotfiles/main/bin/lib/minecraft" | sed -nE 's/^mc(Suite|Server)Pack=//p')
+house_loader=""
+for pack in $house_packs; do
+	loader=$(pack_loader "$pack")
+	[[ -n "$loader" ]] || { house_loader=""; break; }
+	house_loader=$(printf '%s\n' "$house_loader" "$loader" | sed '/^$/d' | sort -V | head -1)
+done
+[[ $(wc -w <<< "$house_packs") -eq 2 && -n "$house_loader" ]] || { echo "$mod: the house packs' Fabric Loader pins could not be read, so nothing is released" >&2; exit 1; }
 needs_loader=$(unzip -p "$jar" fabric.mod.json | jq -r '.depends.fabricloader // empty | if type == "array" then .[] else . end' |
 	grep -oE '>=[[:space:]]*[0-9][0-9.]*' | tr -d '>=[:space:]' | sort -V | tail -1 || true)
 if [[ -n "$needs_loader" && "$(printf '%s\n' "$needs_loader" "$house_loader" | sort -V | tail -1)" != "$house_loader" ]]; then
 	echo "$mod: $version needs Fabric Loader $needs_loader, but the house runs $house_loader, and nothing in it could load this." >&2
-	echo "  Bump mcSuiteLoaderVersion in $OWNER/dotfiles bin/lib/minecraft first, then release again." >&2
+	echo "  Raise loaderVersion in the house packs (mcSuitePack and mcServerPack in $OWNER/dotfiles bin/lib/minecraft) first, then release again." >&2
 	exit 1
 fi
 
