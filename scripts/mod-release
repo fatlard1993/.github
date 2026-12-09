@@ -142,10 +142,10 @@ jar=$(find "$mod/build/libs" -maxdepth 1 -name "*-$version.jar" ! -name '*-sourc
 # the server pack's, both named in the dotfiles. A mod asking for a newer one than either stops that game
 # before anything loads, so the lower of the two is the house's. Not knowing it stops this too.
 pack_loader() {
-	gh api "gists/${1#gist:}" --jq '[.files[] | select(.filename | endswith(".json"))][0].content' 2>/dev/null |
-		jq -r '.loaderVersion // empty' 2>/dev/null
+	curl -fsSL "https://gist.githubusercontent.com/$OWNER/${1#gist:}/raw/ender.pack.json" 2>/dev/null |
+		jq -r '.loaderVersion // empty' 2>/dev/null || true
 }
-house_packs=$(curl -fsSL "https://raw.githubusercontent.com/$OWNER/dotfiles/main/bin/lib/minecraft" | sed -nE 's/^mc(Suite|Server)Pack=//p')
+house_packs=$(curl -fsSL "https://raw.githubusercontent.com/$OWNER/dotfiles/main/bin/lib/minecraft" | sed -nE 's/^mc(Suite|Server)Pack=//p' || true)
 house_loader=""
 for pack in $house_packs; do
 	loader=$(pack_loader "$pack")
