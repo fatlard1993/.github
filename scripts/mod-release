@@ -5,8 +5,9 @@
 #   mod-release --dry-run MOD  build it, released or not, and say what would be released
 #
 # A mod whose version is released but whose shipped files changed since is bumped first: the patch
-# number goes up, the subjects of the commits since become its changelog entry, and the bump is
-# committed and pushed before the build, so the release is of a commit that says its version. A
+# number goes up, the subjects of the commits since become its changelog entry (each commit's Note
+# trailer can keep it out, or send it to operators instead), and the bump is committed and pushed
+# before the build, so the release is of a commit that says its version. A
 # minor or major bump stays a person's decision; one pushed by hand is released as it is.
 #
 # A mod builds against sibling checkouts beside it (../pandorical, and the built jars of the ones
@@ -23,6 +24,7 @@ OWNER=fatlard1993
 SHIPPED=(. ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE' ':(exclude)src/gametest')
 SHIPPED_PROSE=(':(glob)src/*/resources/**/*.md' ':(exclude)src/gametest')
 dry=0
+operator_lines=()
 [[ "${1:-}" == "--dry-run" ]] && { dry=1; shift; }
 mod="${1:?which mod}"
 
@@ -74,16 +76,32 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 	else
 		bumped="${version%.*}.$((${version##*.} + 1))"
 		mapfile -t shipping < <({ git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED[@]}"; git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED_PROSE[@]}"; } | sort -u)
-		mapfile -t subjects < <(git -C "$mod" log --reverse --format='%H %s' "$tag"..HEAD |
-			awk 'NR == FNR { keep[$1]; next } $1 in keep { sub(/^[^ ]+ /, ""); print }' <(printf '%s\n' "${shipping[@]}") - | unprefixed)
-		mapfile -t lines < <(printf '%s\n' "${subjects[@]}" | sed -E 's/^(.)/\U\1/; s/([^.!?])$/\1./')
+		# A commit's Note trailer says who its subject is news to. "Note: none" ships the commit with no
+		# note, for what changes nothing in play: a pin, a test, a fix to the notes themselves. "Note: op"
+		# says it to whoever runs the server, in the release's text and never in a player's changelog.
+		# No trailer, or any other, makes it a player's note.
+		mapfile -t entries < <(git -C "$mod" log --reverse --format='%H%x09%(trailers:key=Note,valueonly,separator=%x2C)%x09%s' "$tag"..HEAD |
+			awk -F '\t' 'NR == FNR { keep[$1]; next } $1 in keep { audience = tolower($2); gsub(/[[:space:]]/, "", audience); print audience "\t" $3 }' <(printf '%s\n' "${shipping[@]}") -)
+		subjects=() operator=()
+		for entry in "${entries[@]}"; do
+			case "${entry%%$'\t'*}" in
+				none) ;;
+				op) operator+=("${entry#*$'\t'}") ;;
+				*) subjects+=("${entry#*$'\t'}") ;;
+			esac
+		done
+		as_notes() { (($#)) || return 0; printf '%s\n' "$@" | unprefixed | sed -E 's/^(.)/\U\1/; s/([^.!?])$/\1./'; }
+		mapfile -t lines < <(as_notes "${subjects[@]}")
+		mapfile -t operator_lines < <(as_notes "${operator[@]}")
 
-		echo "$mod: $tag is released, and ${#subjects[@]} change(s) since, so it becomes v$bumped"
+		echo "$mod: $tag is released, and ${#entries[@]} change(s) since (${#lines[@]} for players, ${#operator_lines[@]} for operators), so it becomes v$bumped"
 
 		sed -i -E "s/^(mod_version *= *).*/\1$bumped/" "$mod/gradle.properties"
 
+		# A release with nothing to tell a player gets no entry, and Pandorical says the two version
+		# numbers instead, which is the honest answer.
 		changelog=$(changelog_of "$mod")
-		if [[ -n "$changelog" ]]; then
+		if [[ -n "$changelog" ]] && ((${#lines[@]})); then
 			indent=(); grep -q $'^\t' "$changelog" && indent=(--tab)
 			jq "${indent[@]}" --arg v "$bumped" '.versions = ({($v): $ARGS.positional} + .versions)' \
 				--args "${lines[@]}" < "$changelog" > "$changelog.next" && mv "$changelog.next" "$changelog"
@@ -93,8 +111,10 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 		tag="v$version"
 
 		if ((!dry)); then
+			first="${lines[0]:-}"
+			first="${first%.}"
 			git -C "$mod" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-				commit -qam "$version: ${subjects[0],}"
+				commit -qam "$version${first:+: ${first,}}"
 			git -C "$mod" push -q origin HEAD
 		fi
 	fi
@@ -163,6 +183,9 @@ fi
 
 head=$(git -C "$mod" rev-parse HEAD)
 notes=$(jq -r --arg v "$version" '.versions[$v] // [] | map("- " + .) | join("\n")' "$resources/pandorical.changelog.json" 2>/dev/null || true)
+if ((${#operator_lines[@]})); then
+	notes+="${notes:+$'\n\n'}For server owners:"$'\n'"$(printf -- '- %s\n' "${operator_lines[@]}")"
+fi
 [[ -n "$notes" ]] || notes="Built from ${head:0:12}."
 
 if ((dry)); then
