@@ -39,6 +39,16 @@ done
 id=$(jq -r '.id // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
 name=$(jq -r '.name // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
 
+# A mod's page in the mod menu links to its source and to where to report a problem from these, and
+# nothing else keeps them right: a manifest without them, or naming another repository, is not released.
+repo_url="https://github.com/$OWNER/$mod"
+sources=$(jq -r '.contact.sources // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
+issues=$(jq -r '.contact.issues // empty' "$resources/fabric.mod.json" 2>/dev/null || true)
+if [[ "$sources" != "$repo_url" || "$issues" != "$repo_url/issues" ]]; then
+	echo "$mod: fabric.mod.json's contact needs \"sources\": \"$repo_url\" and \"issues\": \"$repo_url/issues\" (has ${sources:-no sources} and ${issues:-no issues})" >&2
+	exit 1
+fi
+
 # A subject may start by naming the mod it is in ("copper-golem-workers: ..."), which says nothing in
 # the mod's own changelog: that prefix goes, by the repository's name, the mod's id with or without
 # its -justfatlard, or its name, and any other "word: " stays.
