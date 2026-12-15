@@ -106,6 +106,16 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 
 		echo "$mod: $tag is released, and ${#entries[@]} change(s) since (${#lines[@]} for players, ${#operator_lines[@]} for operators), so it becomes v$bumped"
 
+		# A dry run bumps only to build the jar it would release, and leaves the checkout as it found
+		# it, edits not yet committed included: in CI each run is a fresh clone, but run by hand it is
+		# someone's working tree.
+		if ((dry)); then
+			kept=$(mktemp -d)
+			cp "$mod/gradle.properties" "$kept/gradle.properties"
+			kept_changelog=$(changelog_of "$mod")
+			[[ -n "$kept_changelog" ]] && cp "$kept_changelog" "$kept/changelog.json"
+			trap 'cp "$kept/gradle.properties" "$mod/gradle.properties"; [[ -n "$kept_changelog" ]] && cp "$kept/changelog.json" "$kept_changelog"; rm -rf "$kept"' EXIT
+		fi
 		sed -i -E "s/^(mod_version *= *).*/\1$bumped/" "$mod/gradle.properties"
 
 		# A release with nothing to tell a player gets no entry, and Pandorical says the two version
