@@ -73,6 +73,29 @@ changelog_of() {
 	done
 }
 
+# The shipped commits since a release, as notes: lines for players, operator_lines for whoever runs
+# the server. Leaves both empty when there is nothing since.
+notes_since() {
+	mapfile -t shipping < <({ git -C "$mod" rev-list "$1"..HEAD -- "${SHIPPED[@]}"; git -C "$mod" rev-list "$1"..HEAD -- "${SHIPPED_PROSE[@]}"; } | sort -u)
+	# A commit's Note trailer says who its subject is news to. "Note: none" ships the commit with no
+	# note, for what changes nothing in play: a pin, a test, a fix to the notes themselves. "Note: op"
+	# says it to whoever runs the server, in the release's text and never in a player's changelog.
+	# No trailer, or any other, makes it a player's note.
+	mapfile -t entries < <(git -C "$mod" log --reverse --format='%H%x09%(trailers:key=Note,valueonly,separator=%x2C)%x09%s' "$1"..HEAD |
+		awk -F '\t' 'NR == FNR { keep[$1]; next } $1 in keep { audience = tolower($2); gsub(/[[:space:]]/, "", audience); print audience "\t" $3 }' <(printf '%s\n' "${shipping[@]}") -)
+	subjects=() operator=()
+	for entry in "${entries[@]}"; do
+		case "${entry%%$'\t'*}" in
+			none) ;;
+			op) operator+=("${entry#*$'\t'}") ;;
+			*) subjects+=("${entry#*$'\t'}") ;;
+		esac
+	done
+	as_notes() { (($#)) || return 0; printf '%s\n' "$@" | unprefixed | sed -E 's/^(.)/\U\1/; s/([^.!?])$/\1./'; }
+	mapfile -t lines < <(as_notes "${subjects[@]}")
+	mapfile -t operator_lines < <(as_notes "${operator[@]}")
+}
+
 if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 	git -C "$mod" fetch -q --tags origin 2>/dev/null || true
 
@@ -88,24 +111,7 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 		((dry)) || exit 0
 	else
 		bumped="${version%.*}.$((${version##*.} + 1))"
-		mapfile -t shipping < <({ git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED[@]}"; git -C "$mod" rev-list "$tag"..HEAD -- "${SHIPPED_PROSE[@]}"; } | sort -u)
-		# A commit's Note trailer says who its subject is news to. "Note: none" ships the commit with no
-		# note, for what changes nothing in play: a pin, a test, a fix to the notes themselves. "Note: op"
-		# says it to whoever runs the server, in the release's text and never in a player's changelog.
-		# No trailer, or any other, makes it a player's note.
-		mapfile -t entries < <(git -C "$mod" log --reverse --format='%H%x09%(trailers:key=Note,valueonly,separator=%x2C)%x09%s' "$tag"..HEAD |
-			awk -F '\t' 'NR == FNR { keep[$1]; next } $1 in keep { audience = tolower($2); gsub(/[[:space:]]/, "", audience); print audience "\t" $3 }' <(printf '%s\n' "${shipping[@]}") -)
-		subjects=() operator=()
-		for entry in "${entries[@]}"; do
-			case "${entry%%$'\t'*}" in
-				none) ;;
-				op) operator+=("${entry#*$'\t'}") ;;
-				*) subjects+=("${entry#*$'\t'}") ;;
-			esac
-		done
-		as_notes() { (($#)) || return 0; printf '%s\n' "$@" | unprefixed | sed -E 's/^(.)/\U\1/; s/([^.!?])$/\1./'; }
-		mapfile -t lines < <(as_notes "${subjects[@]}")
-		mapfile -t operator_lines < <(as_notes "${operator[@]}")
+		notes_since "$tag"
 
 		echo "$mod: $tag is released, and ${#entries[@]} change(s) since (${#lines[@]} for players, ${#operator_lines[@]} for operators), so it becomes v$bumped"
 
@@ -140,6 +146,16 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 				commit -qam "$version${first:+: ${first,}}"
 			git -C "$mod" push -q origin HEAD
 		fi
+	fi
+else
+	# Unreleased: a person's bump, or a run that bumped and stopped before releasing (a failed build,
+	# a too-new Fabric Loader or Pandorical). Its players' notes are already in the changelog; what
+	# the commits since the last release say to server owners is gathered again, or it would be lost.
+	git -C "$mod" fetch -q --tags origin 2>/dev/null || true
+	released_tag=$(git -C "$mod" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+	if [[ -n "$released_tag" ]]; then
+		notes_since "$released_tag"
+		echo "$mod: $tag is not released yet; ${#operator_lines[@]} note(s) for operators since $released_tag"
 	fi
 fi
 
