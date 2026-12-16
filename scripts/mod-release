@@ -32,6 +32,7 @@ prop() { sed -nE "s/^$2 *= *//p" "$1/gradle.properties" | tr -d '[:space:]'; }
 
 version=$(prop "$mod" mod_version)
 tag="v$version"
+released_tag=""
 
 for resources in "$mod"/src/main/resources "$mod"/src/client/resources; do
 	[[ -f "$resources/fabric.mod.json" ]] && break
@@ -79,6 +80,8 @@ if gh release view "$tag" -R "$OWNER/$mod" > /dev/null 2>&1; then
 		echo "$mod: $tag is released, but its tag is not here to compare against" >&2
 		exit 1
 	fi
+
+	released_tag=$tag
 
 	if git -C "$mod" diff --quiet "$tag" HEAD -- "${SHIPPED[@]}" && git -C "$mod" diff --quiet "$tag" HEAD -- "${SHIPPED_PROSE[@]}"; then
 		echo "$mod: $tag is released, and nothing shipped has changed since"
@@ -199,6 +202,40 @@ if [[ -n "$needs_loader" && "$(printf '%s\n' "$needs_loader" "$house_loader" | s
 	echo "$mod: $version needs Fabric Loader $needs_loader, but the house runs $house_loader, and nothing in it could load this." >&2
 	echo "  Raise loaderVersion in the house packs (mcSuitePack and mcServerPack in $OWNER/dotfiles bin/lib/minecraft) first, then release again." >&2
 	exit 1
+fi
+
+# Every mod releases at the same hour as Pandorical, side by side, so one built against Pandorical's
+# newest API can be ready before the Pandorical it needs is out. Released first, it would stop every
+# game that updated it, as a too-new Fabric Loader would. It waits a while for Pandorical's own run,
+# and without it releases nothing: the next run finds the version still unreleased and tries again.
+pandorical_floor() { jq -r '.depends.pandorical // empty | if type == "array" then .[] else . end' 2>/dev/null |
+	grep -oE '>=[[:space:]]*[0-9][0-9.]*' | tr -d '>=[:space:]' | sort -V | tail -1 || true; }
+newer() { [[ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" && "$1" != "$2" ]]; }
+needs_pandorical=$(unzip -p "$jar" fabric.mod.json | pandorical_floor)
+if [[ -n "$needs_pandorical" && "$mod" != pandorical ]]; then
+	for minute in $(seq 0 15); do
+		released=$(gh release view -R "$OWNER/pandorical" --json tagName --jq '.tagName' 2>/dev/null | sed 's/^v//' || true)
+		[[ -n "$released" ]] && ! newer "$needs_pandorical" "$released" && break
+		if ((dry)); then echo "$mod: needs Pandorical $needs_pandorical, and ${released:-none} is the latest released: a release would wait for it"; break; fi
+		if ((minute == 15)); then
+			echo "$mod: $version needs Pandorical $needs_pandorical, and ${released:-none} is still the latest released, so nothing is released." >&2
+			echo "  The next run releases it once Pandorical $needs_pandorical is out." >&2
+			exit 1
+		fi
+		((minute)) || echo "$mod: needs Pandorical $needs_pandorical, and ${released:-none} is the latest released: waiting for Pandorical's own run"
+		sleep 60
+	done
+	# A raised floor is news to whoever runs the server, whether or not a commit said so.
+	# Against the last release: the one just bumped from, or, when a run that bumped stopped before
+	# releasing and this one releases its version, the newest tag before it.
+	[[ -n "$released_tag" ]] || released_tag=$(git -C "$mod" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+	if [[ -n "$released_tag" ]]; then
+		was=$(git -C "$mod" show "$released_tag:src/main/resources/fabric.mod.json" 2>/dev/null | pandorical_floor)
+		if [[ -z "$was" ]] || newer "$needs_pandorical" "$was"; then
+			printf '%s\n' "${operator_lines[@]}" | grep -qF "Pandorical $needs_pandorical" ||
+				operator_lines+=("Needs Pandorical $needs_pandorical or later.")
+		fi
+	fi
 fi
 
 head=$(git -C "$mod" rev-parse HEAD)
