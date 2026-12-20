@@ -18,10 +18,12 @@ set -euo pipefail
 
 OWNER=fatlard1993
 
-# What a release carries: everything but the repository's own workflows, licence, prose and gametests,
+# What a release carries: everything but the repository's own workflows, licence, prose, gametests,
+# pictures and the scripts that generate its assets (what they generate is under src and counts),
 # plus the prose it packs into the jar from src/*/resources. A git pathspec cannot exclude every .md
 # and keep some, so the two are asked apart.
-SHIPPED=(. ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE' ':(exclude)src/gametest')
+SHIPPED=(. ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE' ':(exclude)src/gametest'
+	':(exclude)screenshots' ':(exclude,glob)*.py' ':(exclude).gitignore' ':(exclude).gitattributes' ':(exclude).vscode')
 SHIPPED_PROSE=(':(glob)src/*/resources/**/*.md' ':(exclude)src/gametest')
 dry=0
 operator_lines=()
