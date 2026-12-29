@@ -33,7 +33,7 @@ jobs:
           if [ "${{ inputs.dry-run }}" = true ] || ! gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "build=1" >> "$GITHUB_OUTPUT"
           elif ! git -C "$MOD" diff --quiet "$tag" HEAD -- . ':(exclude).github' ':(exclude)*.md' ':(exclude)LICENSE' ':(exclude)src/gametest' \
-              ':(exclude)screenshots' ':(exclude,glob)*.py' ':(exclude).gitignore' ':(exclude).gitattributes' ':(exclude).vscode' ||
+              ':(exclude)screenshots' ':(exclude)site' ':(exclude,glob)*.py' ':(exclude).gitignore' ':(exclude).gitattributes' ':(exclude).vscode' ||
             ! git -C "$MOD" diff --quiet "$tag" HEAD -- ':(glob)src/*/resources/**/*.md' ':(exclude)src/gametest'; then
             echo "$tag is released, and shipped files changed since: bumping"
             echo "build=1" >> "$GITHUB_OUTPUT"
