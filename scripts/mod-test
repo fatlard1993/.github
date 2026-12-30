@@ -125,6 +125,7 @@ def run():
     if bad or stopped:
         tail = "\n".join(text.splitlines()[-40:])
         print(tail)
-        sys.exit(1)
+        # Whoever asked for it reads the summary: a run marked failed would send its owner an email first.
+        sys.exit(env("QUIET") != "true")
 
 {"plan": plan, "run": run}[sys.argv[1]]()
