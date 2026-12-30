@@ -1,0 +1,80 @@
+name: mod test
+run-name: ${{ inputs.mod }} ${{ inputs.ref }} ${{ inputs.tests }}
+
+# A mod's whole game test suite away from the machine the house server runs on, split over as many
+# runners as it needs. Started by hand or by a script, for any pushed commit or branch:
+#   gh workflow run mod-test.yml -R fatlard1993/.github -f mod=village-quests -f ref=main
+on:
+  workflow_dispatch:
+    inputs:
+      mod:
+        description: The mod's repository
+        required: true
+      ref:
+        description: Commit, tag or branch to test
+        default: main
+      tests:
+        description: Only these tests, by class name, commas between (all of them unless set)
+        default: ''
+      with:
+        description: Siblings at something other than main, as pandorical@<ref>, commas between
+        default: ''
+      each:
+        description: Tests a runner takes
+        default: '8'
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .suite
+      - id: plan
+        env:
+          MOD: ${{ inputs.mod }}
+          REF: ${{ inputs.ref }}
+          TESTS: ${{ inputs.tests }}
+          EACH: ${{ inputs.each }}
+        run: python3 .suite/scripts/mod-test plan >> "$GITHUB_OUTPUT"
+  test:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    name: ${{ matrix.shard.name }}
+    # The Mesa of the machine the tests were written on: an older one draws some pictures differently.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: .suite
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - run: sudo apt-get update -q && sudo apt-get install -yq xvfb libgl1-mesa-dri mesa-vulkan-drivers
+      - env:
+          MOD: ${{ inputs.mod }}
+          REF: ${{ inputs.ref }}
+          WITH: ${{ inputs.with }}
+          TESTS: ${{ matrix.shard.tests }}
+        run: python3 .suite/scripts/mod-test run
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.shard.name }}
+          path: |
+            logs/
+            ${{ inputs.mod }}/build/run/clientGameTest/screenshots/
+          retention-days: 3
+          if-no-files-found: ignore

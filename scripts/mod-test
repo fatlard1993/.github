@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""A mod's game tests on a runner, for the mod-test workflow. Settings come from the environment, never pasted into a command.
+
+  mod-test plan   splits the mod's tests into shards: MOD, REF, TESTS (some, or all when empty), EACH
+  mod-test run    runs one shard's TESTS: clones MOD at REF with the siblings its build names, WITH some at another ref
+
+The game stops at the first test that fails, so a run goes on after it with those left, and every failure is listed.
+"""
+import json, os, re, subprocess, sys, time
+
+OWNER = "https://github.com/fatlard1993/"
+MANIFEST = "src/gametest/resources/fabric.mod.json"
+CLIENT, SERVER = "fabric-client-gametest", "fabric-gametest"
+NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+def env(name): return os.environ.get(name, "").strip()
+def sh(*cmd, **kw): return subprocess.run(cmd, check=True, **kw)
+
+def clone(repo, ref):
+    if not NAME.fullmatch(repo): sys.exit(f"not a repository's name: {repo!r}")
+    if ref.startswith("-") or not re.fullmatch(r"[\w./-]+", ref): sys.exit(f"not a ref: {ref!r}")
+    if os.path.isdir(repo): return
+    sh("git", "init", "-q", repo)
+    sh("git", "-C", repo, "fetch", "-q", "--depth", "1", OWNER + repo + ".git", ref)
+    sh("git", "-C", repo, "checkout", "-q", "FETCH_HEAD")
+
+def listed(mod):
+    points = json.load(open(f"{mod}/{MANIFEST}"))["entrypoints"]
+    return points.get(CLIENT, []), points.get(SERVER, [])
+
+def keep(mod, tests):
+    """Leaves only these in the mod's list of client tests, the rest of the file as it was."""
+    text = open(f"{mod}/{MANIFEST}").read()
+    text, found = re.subn(r'("%s"\s*:\s*)\[[^\]]*\]' % CLIENT, lambda m: m[1] + json.dumps(tests), text)
+    assert found == 1
+    open(f"{mod}/{MANIFEST}", "w").write(text)
+
+def plan():
+    mod = env("MOD")
+    clone(mod, env("REF") or "main")
+    client, server = listed(mod)
+    wanted = [t.strip() for t in env("TESTS").split(",") if t.strip()]
+    if wanted:
+        missing = [w for w in wanted if not any(t.split(".")[-1] == w for t in client)]
+        if missing: sys.exit(f"{mod} lists no test called {', '.join(missing)}")
+        client = [t for t in client if t.split(".")[-1] in wanted]
+    each = max(1, int(env("EACH") or 8))
+    count = -(-len(client) // each) if not server else 0
+    # Every so many-th test, as slow ones are often listed together.
+    shards = [{"name": f"{n + 1} of {count}", "tests": ",".join(client[n::count])} for n in range(count)]
+    if server: shards = [{"name": "server", "tests": ""}]
+    if not shards: sys.exit(f"{mod} has no tests")
+    print("shards=" + json.dumps(shards))
+
+def siblings(repo):
+    text = "".join(open(f"{repo}/{f}").read() for f in os.listdir(repo) if f.endswith(".gradle"))
+    return sorted(set(re.findall(r"\.\./([a-z0-9-]+)", text)))
+
+# The two rules mod-release builds by: whose jar a build needs, and which siblings it compiles as its own.
+def providers(repo):
+    text = open(f"{repo}/build.gradle").read()
+    return set(re.findall(r"\.\./([a-z0-9-]+)/(?:gradle\.properties|gradle/dependent\.gradle|gametest\.gradle|testsupport\.gradle)", text))
+def needs(repo):
+    text = open(f"{repo}/settings.gradle").read()
+    return sorted(providers(repo).union(*(providers(i) for i in set(re.findall(r"'\.\./([a-z0-9-]+)'", text)))) - {repo})
+
+def fetch_all(mod, refs):
+    clone(mod, env("REF") or "main")
+    queue, seen = [mod], {mod}
+    while queue:
+        for s in siblings(queue.pop(0)):
+            if s in seen: continue
+            seen.add(s); queue.append(s)
+            clone(s, refs.get(s, "main"))
+    unused = set(refs) - seen
+    if unused: sys.exit(f"{mod} does not build with {', '.join(sorted(unused))}")
+
+def build(repo, done):
+    for p in needs(repo):
+        if p in done: continue
+        done.add(p)
+        build(p, done)
+        print("building", p, flush=True)
+        sh("./gradlew", "assemble", "-q", cwd=p)
+
+def failure(text, tests):
+    at = text.find("Client gametests failed with an exception")
+    if at < 0: return None
+    part = text[at:at + 40000]
+    said = next((l.strip() for l in part.splitlines()[1:] if re.match(r"\S*(Error|Exception)\b", l)), "")
+    return next(((t, said[:400]) for t in (n.split("//")[-1] for n in re.findall(r"([\w.$]+)\.runTest\(", part)) if t in tests), None)
+
+def play(mod, task, number):
+    os.makedirs("logs", exist_ok=True)
+    path = f"logs/{number}.log"
+    with open(path, "w") as log:
+        code = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "./gradlew", "--no-daemon", "--console=plain", task, "-Ptest.level=full"],
+            cwd=mod, stdout=log, stderr=subprocess.STDOUT).returncode
+    return code == 0, open(path, errors="replace").read()
+
+def run():
+    mod = env("MOD")
+    fetch_all(mod, dict(w.strip().split("@", 1) for w in env("WITH").split(",") if "@" in w))
+    build(mod, set())
+    left, bad, stopped, number, began = [t for t in env("TESTS").split(",") if t], [], "", 0, time.time()
+    if not left:
+        ok, text = play(mod, "runGameTest", 1)
+        if not ok: stopped = "server tests failed: see the log"
+    while left:
+        number += 1
+        keep(mod, left)
+        ok, text = play(mod, "runClientGameTest", number)
+        if ok: break
+        found = failure(text, left)
+        if not found:
+            why = [l.strip()[:300] for l in text.splitlines() if re.search(r"error:|What went wrong|OutOfMemory|has crashed", l)][:3]
+            stopped = f"stopped with no test named, {len(left)} not run: {'; '.join(why) or 'no reason in the log'}"
+            break
+        bad.append(found)
+        left = left[left.index(found[0]) + 1:]
+    lines = [f"- **{t.split('.')[-1]}** failed: {said}" for t, said in bad] + ([f"- {stopped}"] if stopped else [])
+    summary = f"{len(bad)} failed, {round((time.time() - began) / 60, 1)} minutes in the game\n" + "\n".join(lines or ["- every test passed"])
+    print(summary)
+    if env("GITHUB_STEP_SUMMARY"): open(env("GITHUB_STEP_SUMMARY"), "a").write(summary + "\n")
+    if bad or stopped:
+        tail = "\n".join(text.splitlines()[-40:])
+        print(tail)
+        sys.exit(1)
+
+{"plan": plan, "run": run}[sys.argv[1]]()
