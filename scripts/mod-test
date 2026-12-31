@@ -5,6 +5,7 @@
   mod-test run    runs one shard's TESTS: clones MOD at REF with the siblings its build names, WITH some at another ref
 
 The game stops at the first test that fails, so a run goes on after it with those left, and every failure is listed.
+A clean exit says nothing threw, not that anything ran: test-times.jar logs each client test as it ends, and one never logged is no pass.
 """
 import json, os, re, subprocess, sys, time
 
@@ -12,6 +13,7 @@ OWNER = "https://github.com/fatlard1993/"
 MANIFEST = "src/gametest/resources/fabric.mod.json"
 CLIENT, SERVER = "fabric-client-gametest", "fabric-gametest"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+CLOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-times", "test-times.jar")
 
 def env(name): return os.environ.get(name, "").strip()
 def sh(*cmd, **kw): return subprocess.run(cmd, check=True, **kw)
@@ -90,11 +92,14 @@ def failure(text, tests):
     said = next((l.strip() for l in part.splitlines()[1:] if re.match(r"\S*(Error|Exception)\b", l)), "")
     return next(((t, said[:400]) for t in (n.split("//")[-1] for n in re.findall(r"([\w.$]+)\.runTest\(", part)) if t in tests), None)
 
+def ended(text): return set(re.findall(r"\[testtimes\] \d+ ms (?:ok|threw) ([\w.$]+)", text))
+
 def play(mod, task, number):
     os.makedirs("logs", exist_ok=True)
     path = f"logs/{number}.log"
     with open(path, "w") as log:
-        code = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "./gradlew", "--no-daemon", "--console=plain", task, "-Ptest.level=full"],
+        code = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "./gradlew", "--no-daemon", "--console=plain", task, "-Ptest.level=full"]
+            + (["-Ptest.addMods=" + CLOCK] if task == "runClientGameTest" else []),
             cwd=mod, stdout=log, stderr=subprocess.STDOUT).returncode
     return code == 0, open(path, errors="replace").read()
 
@@ -106,10 +111,13 @@ def run():
     if not left:
         ok, text = play(mod, "runGameTest", 1)
         if not ok: stopped = "server tests failed: see the log"
+        elif not re.search(r"All [1-9]\d* required tests passed", text): stopped = "the server ended well but was not seen to run any test"
+    given, ran = list(left), set()
     while left:
         number += 1
         keep(mod, left)
         ok, text = play(mod, "runClientGameTest", number)
+        ran |= ended(text)
         if ok: break
         found = failure(text, left)
         if not found:
@@ -118,6 +126,9 @@ def run():
             break
         bad.append(found)
         left = left[left.index(found[0]) + 1:]
+    # A method reference is run by a class made for it, whose name says nothing.
+    never = [t.split(".")[-1] for t in given if t not in ran and "::" not in t]
+    if never and not stopped: stopped = f"ended well, but never seen to run: {', '.join(never)}"
     lines = [f"- **{t.split('.')[-1]}** failed: {said}" for t, said in bad] + ([f"- {stopped}"] if stopped else [])
     summary = f"{len(bad)} failed, {round((time.time() - began) / 60, 1)} minutes in the game\n" + "\n".join(lines or ["- every test passed"])
     print(summary)

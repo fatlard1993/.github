@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"testtimes","version":"1.0.0","name":"Test Times","description":"Says how long each client game test took, whether or not it names itself.","environment":"client","mixins":["testtimes.mixins.json"],"depends":{"fabricloader":"*"}}
