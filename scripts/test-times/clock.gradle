@@ -1,0 +1,8 @@
+// Some mods set up their own game and never hand it -Ptest.addMods, so the clock was left out of it without a word.
+gradle.rootProject { p ->
+  p.afterEvaluate {
+    p.tasks.matching { it.name == "runClientGameTest" }.configureEach {
+      if (p.hasProperty("test.addMods")) systemProperty("fabric.addMods", p.property("test.addMods"))
+    }
+  }
+}

@@ -99,7 +99,7 @@ def play(mod, task, number):
     path = f"logs/{number}.log"
     with open(path, "w") as log:
         code = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "./gradlew", "--no-daemon", "--console=plain", task, "-Ptest.level=full"]
-            + (["-Ptest.addMods=" + CLOCK] if task == "runClientGameTest" else []),
+            + (["-Ptest.addMods=" + CLOCK, "-I", os.path.join(os.path.dirname(CLOCK), "clock.gradle")] if task == "runClientGameTest" else []),
             cwd=mod, stdout=log, stderr=subprocess.STDOUT).returncode
     return code == 0, open(path, errors="replace").read()
 
