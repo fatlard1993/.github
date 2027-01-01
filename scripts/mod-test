@@ -47,10 +47,11 @@ def plan():
         if missing: sys.exit(f"{mod} lists no test called {', '.join(missing)}")
         client = [t for t in client if t.split(".")[-1] in wanted]
     each = max(1, int(env("EACH") or 8))
-    count = -(-len(client) // each) if not server else 0
+    count = -(-len(client) // each)
     # Every so many-th test, as slow ones are often listed together.
     shards = [{"name": f"{n + 1} of {count}", "tests": ",".join(client[n::count])} for n in range(count)]
-    if server: shards = [{"name": "server", "tests": ""}]
+    # A mod can have both kinds, each started by a task of its own; tests asked for by name are client ones.
+    if server and not wanted: shards.append({"name": "server", "tests": ""})
     if not shards: sys.exit(f"{mod} has no tests")
     print("shards=" + json.dumps(shards))
 
